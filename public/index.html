@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MD-2 — documents to Markdown</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; max-width: 1100px; margin-inline: auto; line-height: 1.5; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  .sub { opacity: .75; margin: 0 0 20px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  label { font-weight: 600; display: block; margin-bottom: 6px; }
+  textarea, pre { width: 100%; min-height: 320px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font: 13px/1.55 ui-monospace, monospace; background: transparent; color: inherit; }
+  pre { overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 9px 18px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: transparent; color: inherit; border: 1px solid var(--line); }
+  select, input[type="number"] { padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  .meta { font-size: .9rem; opacity: .85; }
+  .warn { color: #b45309; font-size: .9rem; }
+  .drop { border: 1.5px dashed var(--line); border-radius: 10px; padding: 14px; text-align: center; margin-bottom: 12px; }
+  .drop.over { border-color: var(--accent); }
+</style>
+</head>
+<body>
+<h1>MD-2</h1>
+<p class="sub">Documents → LLM-ready Markdown. HTML, CSV, JSON, XML/RSS, DOCX, XLSX, PPTX, EPUB and born-digital PDF text. Everything runs locally; files never leave this machine. Upload limit 25&nbsp;MB. PDF has no OCR — scanned pages need an OCR tool first.</p>
+
+<div class="drop" id="drop">Drop a document here, or <input type="file" id="file"> </div>
+
+<div class="row">
+  <label for="format" style="margin:0">Format</label>
+  <select id="format">
+    <option value="">Auto-detect</option>
+    <option>html</option><option>markdown</option><option>text</option>
+    <option>csv</option><option>tsv</option><option>json</option><option>ndjson</option>
+    <option>xml</option><option>rss</option>
+  </select>
+  <label style="margin:0"><input type="checkbox" id="chunks"> RAG chunks</label>
+  <label for="maxTokens" style="margin:0">Max tokens</label>
+  <input type="number" id="maxTokens" value="800" min="50" step="50" style="width:90px">
+  <button id="convert">Convert</button>
+  <button class="secondary" id="copy">Copy Markdown</button>
+  <button class="secondary" id="download">Download .md</button>
+</div>
+
+<div class="grid">
+  <div>
+    <label for="input">Input (paste text, or drop a file above)</label>
+    <textarea id="input" placeholder="Paste HTML, CSV, JSON… or drop a .docx / .pdf file."></textarea>
+  </div>
+  <div>
+    <label>Markdown output</label>
+    <pre id="output">Nothing converted yet.</pre>
+  </div>
+</div>
+<p class="meta" id="meta"></p>
+<p class="warn" id="warnings"></p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let pendingFile = null; // { filename, contentBase64 }
+let lastMarkdown = '';
+
+function readFile(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    pendingFile = { filename: file.name, contentBase64: String(reader.result).split(',')[1] };
+    $('input').value = '';
+    $('meta').textContent = 'Loaded ' + file.name + ' (' + Math.round(file.size / 1024) + ' KB). Press Convert.';
+    convert();
+  };
+  reader.readAsDataURL(file);
+}
+$('file').addEventListener('change', (e) => { if (e.target.files[0]) readFile(e.target.files[0]); });
+const drop = $('drop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault(); drop.classList.remove('over');
+  if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]);
+});
+$('input').addEventListener('input', () => { pendingFile = null; });
+
+async function convert() {
+  const body = {
+    format: $('format').value || null,
+    chunks: $('chunks').checked,
+    maxTokens: Number($('maxTokens').value || 800),
+  };
+  if (pendingFile) Object.assign(body, pendingFile);
+  else body.text = $('input').value;
+  $('output').textContent = 'Converting…';
+  try {
+    const res = await fetch('/api/convert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    lastMarkdown = data.chunks
+      ? data.chunks.map((c) => '<!-- chunk ' + c.id + ' · ' + (c.headingPath.filter(Boolean).join(' > ') || '(no heading)') + ' · ~' + c.approxTokens + ' tokens -->\n\n' + c.text).join('\n\n')
+      : data.markdown;
+    $('output').textContent = lastMarkdown;
+    const m = data.metadata;
+    $('meta').textContent = data.format.toUpperCase() + (data.title ? ' · "' + data.title + '"' : '') +
+      ' · ' + m.words + ' words · ~' + m.approxTokens + ' tokens · ' + m.blocks + ' blocks · ' +
+      m.headings + ' headings · ' + m.tables + ' tables' + (data.chunks ? ' · ' + data.chunks.length + ' chunks' : '');
+    $('warnings').textContent = data.warnings.join(' ');
+  } catch (e) {
+    $('output').textContent = 'Error: ' + e.message;
+    $('meta').textContent = '';
+    $('warnings').textContent = '';
+  }
+}
+$('convert').addEventListener('click', convert);
+$('copy').addEventListener('click', () => navigator.clipboard.writeText(lastMarkdown));
+$('download').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lastMarkdown], { type: 'text/markdown' }));
+  a.download = 'converted.md';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+</script>
+</body>
+</html>
